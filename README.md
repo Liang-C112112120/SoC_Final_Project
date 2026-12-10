@@ -1,4 +1,4 @@
-# 期末專案提案：USB-NAS 檔案完整性校驗加速器（SHA-256 AXI IP + Linux Driver）
+# USB-NAS 檔案完整性校驗加速器（SHA-256 AXI IP + Linux Driver）
 
 > 平台：EGO-XZ7（Zynq-7020）｜ 系統：PetaLinux 2018.3（kernel 4.14）｜ 工具：Vivado / SDK 2018.3
 
