@@ -164,7 +164,7 @@ crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_50MB.txt 2>&1 | tee /tmp/crc32_log
 
 ---
 
-## 9. PPA 與效能分析（1KB / 1MB / 50MB）
+## 9. 效能分析（1KB / 1MB / 50MB）
 
 針對 **PS 軟體查表法** 與 **PL 硬體加速 IP** 進行對照（`CalcTime`＝純運算時間、`TotalTime`＝含開檔／鎖／I/O 總時間）：
 
@@ -177,8 +177,10 @@ crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_50MB.txt 2>&1 | tee /tmp/crc32_log
 | **50MB** | 冷讀取 | `828.698` | `2491.856` | `16.8` | `<待填>` | `<待填>` | `<待填>` |
 | **50MB** | 暖快取 | `798.948` | `940.324` | `32.0` | `<待填>` | `<待填>` | `<待填>` |
 
-* **FPGA 資源消耗（Vivado `report_utilization`）**：LUT / FF / BRAM / DSP `<待綜合統計>`
-* **功耗估算（Vivado `report_power`）**：PS vs. PL 估算值 `<待填入>`
+* **冷讀取（Cold Read）：Page Cache 裡沒有該檔案的快取（例如剛開機、剛 drop_caches 或剛改完檔被淘汰）；按按鈕 1 時會觸發真實的 USB 實體 I/O，所以 TotalTime 通常會明顯變長（尤其 50MB 最有感）。
+
+* **暖快取（Warm Cache）：先前已經讀過或寫過該檔案，檔案內容還留在 Linux Page Cache（DRAM）裡；按按鈕 1 呼叫 read() 時可直接命中記憶體，I/O 時間很短，但 CPU 還是會跑 crc32_update_chunk() 算 CRC32。
+
 
 ---
 
