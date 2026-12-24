@@ -9,7 +9,9 @@
 
 在 EGO-XZ7 上建立一個 **USB 隨身碟 SMB NAS**（掛載於 `/mnt/usb`，供區網內電腦 A、B 進行讀寫），結合 **CRC32（IEEE 802.3，`0xEDB88320`）完整性校驗** 與 **實體按鍵／LED 四態有限狀態機（FSM）**。
 
-同時建立 **PS 端軟體查表法（ARM Cortex-A9）** 與 **PL 端硬體加速 IP（AXI DMA + AXI4-Stream CRC32）** 的實驗對照，針對不同檔案大小（**1KB、1MB、50MB**）比較運算延遲、I/O 瓶頸、CPU 佔用率、FPGA 資源消耗與功耗估算。
+同時建立 **PS 端軟體實作（ARM Cortex-A9）** 與 **PL 端硬體加速 IP（AXI DMA + AXI4-Stream CRC32）** 的實驗對照，針對不同檔案大小（**1KB、1MB、50MB**）比較運算延遲、I/O 瓶頸、CPU 佔用率、FPGA 資源消耗與功耗估算。
+
+PL 加速需求（PS vs. PL 對照依據）：在維持 Samba 檔案分享與四態 FSM 互動的前提下，系統需評估將 IEEE 802.3 CRC-32 計算卸載至 PL 端（AXI DMA + AXI4-Stream）的必要性，以達成較低的運算延遲（CalcTime）、較少的 CPU 佔用率與可量測的 PPA 取捨；同時於測試報告中以 1KB / 1MB / 50MB 冷暖快取對照驗證，區分「計算瓶頸」與「USB 2.0 I/O 瓶頸」。
 
 | 教授要求 | 本專案對應 |
 |---|---|
@@ -36,19 +38,23 @@
 
 ## 3. 系統架構
 
-**PS版 系統方塊圖**
+### 3.1 PS版 系統方塊圖
 <img width="1176" height="427" alt="PS版_block diagram" src="https://github.com/user-attachments/assets/1eab2468-6510-4817-8b8a-ed2ed3ea1cef" />
 
-**PL版 系統方塊圖**
+PS 版以 Zynq-7000 PS 端硬體子系統（ARM Cortex-A9、DDR、GbE、USB 控制器）為主，搭配按鍵／LED 控制路徑進行基準量測與四態 FSM 驗證。
+
+### 3.2 PL版 系統方塊圖
 <img width="1546" height="697" alt="PL版_block diagram" src="https://github.com/user-attachments/assets/afbd67e3-81e2-461d-b922-a8bde8f0b6ca" />
 
-### 兩條主要資料流
+`CRC32 AXI4-Stream Accelerator` 為本專題自訂／整合的 Soft IP（PL 邏輯實作）；其餘如 `axi_dma_0`、`axi_gpio`、`xlconcat` 屬 PL 端 Xilinx 標準 IP，PS 端核心與周邊控制器則為 Zynq Hard IP。
 
-* **路徑一：NAS 檔案存取（Samba）**
+### 3.3 兩條主要資料流
+
+- **路徑一：NAS 檔案存取（Samba）**
   `PC A / PC B` ⇄ `Gigabit Ethernet` ⇄ `smbd (Samba)` ⇄ `Linux VFS / Page Cache (DDR)` ⇄ `USB 2.0 Hub` ⇄ `/mnt/usb`
-* **路徑二：檔案完整性校驗（PS 基準 vs. PL 加速）**
-  * **PS - IEEE 802.3 CRC-32 軟體實作（已完成）**：按下按鈕 1 → `/dev/crc32_gpio` 中斷喚醒 `crc32-guard-fsm` → `open()` + `flock(LOCK_SH)` + `64KB read()` 分塊讀檔 → ARM Cortex-A9 查表計算 CRC32 → 比對 `/var/lib/crc32_guard/baseline.crc32` → 寫入 LED 模式。
-  * **PL - IEEE 802.3 CRC-32 硬體加速 IP（整合中）**：`crc32-guard-fsm` 透過 `ioctl()` 呼叫 `/dev/crc32_pl` → `axi_dma_0` 經 `S_AXI_HP0` 從 DDR 讀取檔案緩衝區 → AXI4-Stream 送入 `crc32_axis_0` → 完成後拉高 `irq` 經 `xlconcat_0` (`IRQ_F2P[1]`) 通知 CPU 讀回結果。
+- **路徑二：檔案完整性校驗（PS 基準 vs. PL 加速）**
+  - **PS - IEEE 802.3 CRC-32 軟體實作（已完成）**：按下按鈕 1 → `/dev/crc32_gpio` 中斷喚醒 `crc32-guard-fsm` → `open()` + `flock(LOCK_SH)` + `64KB read()` 分塊讀檔 → ARM Cortex-A9 查表計算 CRC32 → 比對 `/var/lib/crc32_guard/baseline.crc32` → 寫入 LED 模式。
+  - **PL - IEEE 802.3 CRC-32 硬體加速 IP（整合中）**：`crc32-guard-fsm` 透過 `ioctl()` 呼叫 `/dev/crc32_pl` → `axi_dma_0` 經 `S_AXI_HP0` 從 DDR 讀取檔案緩衝區 → AXI4-Stream 送入 `crc32_axis_0` → 完成後拉高 `irq` 經 `xlconcat_0` (`IRQ_F2P[1]`) 通知 CPU 讀回結果。
 
 ---
 
@@ -94,12 +100,9 @@
 
 ### 6.1 四態有限狀態機（FSM）
 
-| 狀態 | LED 狀態 | 按鈕 1（Verify） | 按鈕 2（Ack / Mute） | 按鈕 3（Update / Trust） |
-| :--- | :--- | :--- | :--- | :--- |
-| `INIT` | 熄滅 | 算 CRC32 → 寫入基準 → **`SAFE`** | — | — |
-| `SAFE` | 恆亮 | 相符 → 維持 `SAFE`<br>不符 → **`ALARM`** | — | — |
-| `ALARM` | 閃爍 | 重新計算（仍不符則維持 `ALARM`） | 保留舊基準 → **`UNTRUSTED`** | 更新並儲存新基準 → **`SAFE`** |
-| `UNTRUSTED` | 熄滅 | 若未還原檔案 → **`ALARM`** | — | — |
+採 Moore 機表示法（LED 輸出由狀態決定）；CRC32 計算與基準檔讀寫以轉移條件／動作標註於邊上。
+
+<img width="1404" height="1464" alt="Design_FSM圖" src="https://github.com/user-attachments/assets/3720c558-ddf5-42c4-bd41-fe1f6451e36c" />
 
 ### 6.2 Linux Driver 與 User-space 介面
 
@@ -155,35 +158,63 @@ rm -f /var/lib/crc32_guard/baseline.crc32
 crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_50MB.txt 2>&1 | tee /tmp/crc32_logs/50m_$(date +%Y%m%d_%H%M%S).log
 ```
 
-### 8.3 Samba 雙機與 FSM 測試報告格式
+### 8.3 Samba 雙機與 FSM 測試報告
 
-| 測試項目 | 操作與預期行為 | 實測結果 | 結論 |
-| :--- | :--- | :---: | :---: |
-| `INIT -> SAFE` | 按按鈕 1 建立基準，LED 恆亮 | `成功` | |
-| 雙機讀取 (`SAFE`) | PC A/B 讀檔後按按鈕 1，維持 `SAFE` | `成功` | |
-| 遠端竄改 (`SAFE -> ALARM`) | PC B 經 Samba 修改檔案，按按鈕 1 觸發 `Mismatch!`、LED 閃爍 | `成功` | |
-| 解除警報 (`ALARM -> UNTRUSTED`) | 按按鈕 2，LED 熄滅且保留舊基準 | `成功` | |
-| 更新基準 (`ALARM -> SAFE`) | 按按鈕 3，覆寫新基準並回 `SAFE`（LED 恆亮） | `成功` | |
+| 測試項目 | 操作與預期行為 | 實測結果 |
+| :--- | :--- | :---: |
+| `INIT -> SAFE` | 按按鈕 1 建立基準，LED 恆亮 | `成功` |
+| 雙機讀取 (`SAFE`) | PC A/B 讀檔後按按鈕 1，維持 `SAFE` | `成功` |
+| 遠端竄改 (`SAFE -> ALARM`) | PC B 經 Samba 修改檔案，按按鈕 1 觸發 `Mismatch!`、LED 閃爍 | `成功` |
+| 解除警報 (`ALARM -> UNTRUSTED`) | 按按鈕 2，LED 熄滅且保留舊基準 | `成功` |
+| 更新基準 (`ALARM -> SAFE`) | 按按鈕 3，覆寫新基準並回 `SAFE`（LED 恆亮） | `成功` |
 
 ---
 
 ## 9. 效能分析（1KB / 1MB / 50MB）
 
-針對 **PS IEEE 802.3 CRC-32 軟體實作** 與 **PL IEEE 802.3 CRC-32 硬體加速 IP** 進行對照（`CalcTime`＝純運算時間、`TotalTime`＝含開檔／鎖／I/O 總時間）：
+針對 **PS IEEE 802.3 CRC-32 軟體實作** 與 **PL IEEE 802.3 CRC-32 硬體加速 IP** 進行對照。
 
-| 檔案大小 | 快取狀態 | PS `CalcTime (ms)` | PS `TotalTime (ms)` | PS `CPU %` 峰值 | PL `CalcTime (ms)` | PL `TotalTime (ms)` | PL `CPU %` 峰值 |
-| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **1KB** | 冷讀取 | `0.02` | `1.797` | `0.4` | `<待填>` | `<待填>` | `<待填>` |
-| **1KB** | 暖快取 | `0.019` | `0.106>` | `0.4` | `<待填>` | `<待填>` | `<待填>` |
-| **1MB** | 冷讀取 | `16.509` | `54.207` | `1.4` | `<待填>` | `<待填>` | `<待填>` |
-| **1MB** | 暖快取 | `15.942` | `18.612` | `1.9` | `<待填>` | `<待填>` | `<待填>` |
-| **50MB** | 冷讀取 | `828.698` | `2491.856` | `16.8` | `<待填>` | `<待填>` | `<待填>` |
-| **50MB** | 暖快取 | `798.948` | `940.324` | `32.0` | `<待填>` | `<待填>` | `<待填>` |
+量測平台：EGO-XZ7（Zynq-7020），`FCLK_CLK0 = 50 MHz`（4 bytes/clock 理論上限）
 
-* 冷讀取（Cold Read）：Page Cache 裡沒有該檔案的快取（例如剛開機、剛 drop_caches 或剛改完檔被淘汰）；按按鈕 1 時會觸發真實的 USB 實體 I/O，所以 TotalTime 通常會明顯變長（尤其 50MB 最有感）。
+量測資料說明：  
+- PS CalcTime：CPU 進行 CRC-32 軟體運算的時間（不含讀檔）
+- PL HwTime：IP 真正運算時間 = CYCLE_CNT ÷ 50 MHz；運算加速 = PS CalcTime ÷ PL HwTime
+- TotalTime：含開檔、讀檔；冷讀取 = PS、PL 各自先清 page cache，從 USB 讀；暖快取 = 資料已在記憶體
+- CPU：計算期間的 CPU 時間 ÷ 經過時間（PL 等中斷時睡眠）；CPU 下降 = PS CPU − PL CPU
 
-* 暖快取（Warm Cache）：先前已經讀過或寫過該檔案，檔案內容還留在 Linux Page Cache（DRAM）裡；按按鈕 1 呼叫 read() 時可直接命中記憶體，I/O 時間很短，但 CPU 還是會跑 crc32_update_chunk() 算 CRC32。
+### 9.1 USB 隨身碟實測（`pl_test.sh bench 5`，每組 5 次平均）
 
+| 檔案 | 讀取 | PS CalcTime (ms) | PL HwTime (ms) | 運算加速 (x) | PL 送資料 (ms) | PS TotalTime (ms) | PL TotalTime (ms) | Total 加速 (x) | PS CPU | PL CPU | CPU 下降 | CRC32 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 KB | 冷讀取 | 0.020 | 0.005 | 4.00 | 0.075 | 3.103 | 4.641 | 0.67 | 0.25 | 0.27 | -0.02 | `0x4AC297AA` |
+| 1 KB | 暖快取 | 0.019 | 0.005 | 3.80 | 0.073 | 0.133 | 0.565 | 0.24 | 1.00 | 0.95 | +0.05 | `0x4AC297AA` |
+| 1 MB | 冷讀取 | 16.508 | 5.243 | 3.15 | 6.846 | 62.710 | 53.704 | 1.17 | 0.39 | 0.19 | +0.20 | `0xE6568D53` |
+| 1 MB | 暖快取 | 16.679 | 5.243 | 3.18 | 6.841 | 21.543 | 12.671 | 1.70 | 1.00 | 0.59 | +0.41 | `0xE6568D53` |
+| 50 MB | 冷讀取 | 840.868 | 262.144 | 3.21 | 106.053 | 2846.218 | 2279.060 | 1.25 | 0.40 | 0.17 | +0.23 | `0xDD92ABBE` |
+| 50 MB | 暖快取 | 824.849 | 262.144 | 3.15 | 111.929 | 970.320 | 271.150 | 3.58 | 1.00 | 0.88 | +0.12 | `0xDD92ABBE` |
+
+- **1 KB 現象**：開裝置、清除、DMA 啟動與等中斷等固定開銷約 `0.4 ms`，遠大於 `0.005 ms` 的硬體運算時間，因此小檔 PL 端到端反而較慢（約 40 KB 以上 PL 才較划算）。
+- **50 MB 瓶頸**：冷讀取約 2 秒花在 USB 2.0 實體讀取（約 25 MB/s），主要瓶頸在儲存 I/O；暖快取下 PL 端到端加速達 **3.58x**。
+- **PL 送資料說明**：`write()`/`ioctl()` 放入 DMA 緩衝區後即可返回，可能與後續讀檔／運算重疊，不等於純硬體計算時間。
+
+### 9.2 RAM 對照組（`/mnt/usb` 在 RAM，無 USB 瓶頸）
+
+| 檔案 | 讀取 | PS CalcTime (ms) | PL HwTime (ms) | 運算加速 (x) | PS TotalTime (ms) | PL TotalTime (ms) | Total 加速 (x) | PS CPU | PL CPU |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 KB | 冷 | 0.019 | 0.005 | 3.80 | 0.137 | 0.542 | 0.25 | 1.00 | 1.00 |
+| 1 KB | 暖 | 0.020 | 0.005 | 4.00 | 0.135 | 0.563 | 0.24 | 1.00 | 0.96 |
+| 1 MB | 冷 | 16.656 | 5.243 | 3.18 | 21.968 | 12.982 | 1.69 | 1.00 | 0.60 |
+| 1 MB | 暖 | 16.681 | 5.243 | 3.18 | 21.784 | 12.801 | 1.70 | 1.00 | 0.59 |
+| 50 MB | 冷 | 830.887 | 262.144 | 3.17 | 997.191 | 271.759 | 3.67 | 1.00 | 0.89 |
+| 50 MB | 暖 | 830.907 | 262.144 | 3.17 | 986.795 | 271.518 | 3.63 | 1.00 | 0.89 |
+
+### 9.3 純 CRC 基準（`crc32bench -f 50`，1KB/1MB 各 10 次、50MB 3 次平均）
+
+| 檔案 | 大小 (bytes) | SW 時間 (ms) | SW MB/s | SW CPU | PL 端到端 (ms) | PL MB/s | PL CPU | PL 純硬體 (ms) | 理論硬體 (ms) | Speed-up (x) | CRC32 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| 1 KB | 1,024 | 0.015 | 68.27 | 0.98 | 0.028 | 36.57 | 0.75 | 0.005 | 0.00512 | 0.54 | `0x4AC297AA` |
+| 1 MB | 1,048,576 | 15.813 | 66.31 | 1.00 | 6.666 | 157.30 | 0.21 | 5.243 | 5.24288 | 2.37 | `0xE6568D53` |
+| 50 MB | 52,428,800 | 790.166 | 66.35 | 1.00 | 265.506 | 197.47 | 0.28 | 262.144 | 262.144 | 2.98 | `0xDD92ABBE` |
 
 ---
 
