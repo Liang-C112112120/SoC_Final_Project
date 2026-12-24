@@ -1,83 +1,190 @@
-# 基於 Zynq-7000 軟硬體協同設計的網路檔案完整性驗證系統（CRC32）
+# USB-NAS 檔案完整性校驗系統（CRC32 PS/PL 軟硬體協同設計 + Linux Driver）
 
-## 專案概述
-本專題以 **Zynq-7000** 開發板搭配 **PetaLinux** 為核心，結合 **Samba** 網路儲存分享（掛載 USB 儲存裝置至 `/mnt/usb`，供區網內電腦 A、B 進行檔案讀寫）與 **CRC32 完整性校驗**，並透過三顆按鈕與一顆狀態 LED 實作四態有限狀態機（FSM）。同時建立 **PS 端軟體查表法** 與 **PL 端硬體加速 IP** 的實驗對照，針對不同檔案大小（**1KB、1MB、50MB**）比較運算延遲、CPU 佔用率、FPGA 資源消耗與功耗估算。
-
-### 目前開發進度（截至 2026-12-16）
-- **已完成**：
-  - PetaLinux 整合 Samba 伺服器，準備於區網內進行 A、B 雙機傳檔測試。
-  - Vivado Block Design 加入雙 AXI GPIO（3-bit 按鈕輸入 `axi_gpio_0`、狀態 LED 輸出 `axi_gpio_1`）與 `xlconcat_0` 接至 Zynq PS `IRQ_F2P[1:0]`（目前按鈕中斷編號為 IRQ 29），並於 `system-user.dtsi` 覆寫 `compatible` 屬性。
-  - 參考既有中斷字元裝置驅動經驗，完成 `crc32-gpio-ctrl` 按鍵中斷與 LED 控制驅動程式編譯，並撰寫整合四態 FSM 與 256-entry 查表法 CRC32（IEEE 802.3 多項式 `0xEDB88320`）的使用者空間程式。
-- **待整合與上板驗證**：
-  - 明日上板進行 Samba 傳檔測試、四態 FSM 實機驗證與 1KB / 1MB / 50MB 軟體端基準量測。
-  - 與 PL 端隊友對接自定義 CRC32 硬體加速 IP（AXI4-Lite 或 AXI DMA）與完整 PPA／測試報告。
+> 平台：EGO-XZ7（Zynq-7020, XC7Z020-CLG484-1）｜ 系統：PetaLinux 2018.3（kernel 4.14）｜ 工具：Vivado / SDK 2018.3
+> **更新日期**：2026-12-24
 
 ---
 
-## 1. AXI Wrapper (Master, Slave)
-- **AXI Slave**：
-  - **PS 端周邊控制（AXI GPIO）**：透過 Zynq PS `M_AXI_GP0` 連接 `axi_gpio_0`（按鈕輸入與中斷上報）及 `axi_gpio_1`（LED 狀態輸出）。
-  - **PL 端 CRC32 IP 控制介面（規劃中）**：接收來自 PS 端的控制、長度設定、啟動觸發與狀態／CRC32 結果讀取暫存器（如 AXI4-Lite Slave）。
-- **AXI Master（規劃中）**：
-  - **PL 端高速資料搬移**：由 PL 端 CRC32 模組透過 AXI4 Master 或 AXI DMA 主動存取 DDR 記憶體中的目標檔案資料，降低 PS 端搬運負擔。
+## 1. 專案概述
+
+在 EGO-XZ7 上建立一個 **USB 隨身碟 SMB NAS**（掛載於 `/mnt/usb`，供區網內電腦 A、B 進行讀寫），結合 **CRC32（IEEE 802.3，`0xEDB88320`）完整性校驗** 與 **實體按鍵／LED 四態有限狀態機（FSM）**。
+
+同時建立 **PS 端軟體查表法（ARM Cortex-A9）** 與 **PL 端硬體加速 IP（AXI DMA + AXI4-Stream CRC32）** 的實驗對照，針對不同檔案大小（**1KB、1MB、50MB**）比較運算延遲、I/O 瓶頸、CPU 佔用率、FPGA 資源消耗與功耗估算。
+
+| 教授要求 | 本專案對應 |
+|---|---|
+| AXI Wrapper（Master、Slave） | **Slave**：`axi_gpio_0/1` 與 `crc32_axis_0`（AXI4-Lite 控制與中斷）<br>**Master**：`axi_dma_0`（MM2S 經 `axi_smc` 透過 `S_AXI_HP0` 讀取 DDR） |
+| RTL Modules | PL 端 `crc32_axis_0` 計算核心（IEEE 802.3 CRC32）、介面與完成中斷控制、`xlconcat_0` |
+| Linux Driver | **已完成**：`crc32-gpio-ctrl.ko`（`/dev/crc32_gpio`，按鍵中斷與 LED 控制）<br>**整合中**：`crc32-dma-ctrl.ko`（`/dev/crc32_pl`，DMA 與 PL 加速控制） |
+| PPA（加分） | 面積／時序／功耗報告，加上 **1KB / 1MB / 50MB** 冷讀取／暖快取下的延遲與 CPU 使用率比較 |
 
 ---
 
-## 2. RTL Modules
-- **CRC32 計算核心（PL 端負責）**：實作 IEEE 802.3 CRC32 計算邏輯（多項式 `0xEDB88320`、初值 `0xFFFFFFFF`、末值 XOR `0xFFFFFFFF`），支援多位元／平行化或管線化處理以提升吞吐量。
-- **介面與中斷控制模組（PL 端負責）**：包含暫存器讀寫解碼、資料串流／傳輸控制、計算完成中斷輸出，以及與 PS 端 `xlconcat` / `IRQ_F2P` 的介接訊號。
+## 2. 目前開發進度（截至 2026-12-24）
+
+| 項目 | 內容 | 狀態 |
+|---|---|---|
+| **PetaLinux 與 Samba NAS** | 開機、GbE 網路（Marvell 88E1518 PHY）、Dropbear SSH、USB 掛載 `/mnt/usb` 與 Samba 分享 | 完成（待雙機實測） |
+| **Vivado Block Design (PS+PL)** | `axi_gpio_0`（3-bit 按鈕輸入）、`axi_gpio_1`（LED 輸出）、`xlconcat_0` 接 `IRQ_F2P[1:0]`，已於 `system-user.dtsi` 覆寫 `compatible` | 完成 |
+| **Linux 按鍵/LED 驅動** | `crc32-gpio-ctrl.ko`（`/dev/crc32_gpio`）：`of_iomap` 映射、中斷清旗標、`wait_event_interruptible` 阻塞讀取、`timer_list` LED 閃爍 | 完成 |
+| **User-space 四態 FSM 程式** | `crc32-guard-fsm`：256-entry 查表法 CRC32、`flock(LOCK_SH)` 讀檔、`CLOCK_MONOTONIC` 分段計時、基準值持久化（`/var/lib/crc32_guard/baseline.crc32`）；已修復 `.bb` 缺 `crc32_pl_ioctl.h` 問題 | 完成 |
+| **系統架構圖與交接文件** | 完成 PS/PL 橫式架構總覽圖與 `HANDOVER_PROGRESS.md` | 完成 |
+| **上板驗證與 PS 基準量測** | Samba 雙機竄改測試、四態 FSM 轉移、1KB / 1MB / 50MB 冷讀取與暖快取量測 | 待執行（今日上板） |
+| **PL CRC32 加速與 DMA 驅動** | `crc32-dma-ctrl.ko`（`/dev/crc32_pl`）與 `axi_dma_0` / `crc32_axis_0` 實機整合對照 | 整合中 |
 
 ---
 
-## 3. Linux Driver
-- **按鍵中斷與 LED 控制驅動（PS 端實作）**：
-  - 透過 Device Tree 節點（`crc32,btns-gpio`、`crc32,status-led`）映射 AXI GPIO 暫存器並註冊中斷處理常式，以字元裝置（`/dev/crc32_gpio`）將按鍵事件（按鈕 1、2、3）上報至使用者空間，並依狀態機指令控制 LED **恆亮**、**閃爍**或**熄滅**。
-- **PL CRC32 加速驅動（整合階段補齊）**：
-  - 負責配置 PL 端 CRC32 IP 參數／位址與長度、啟動硬體計算、等待計算完成中斷並回傳 CRC32 校驗值給應用程式。
+## 3. 系統架構
+
+> *（可將已繪製之 PS/PL 橫式系統方塊圖置於此處，並加註圖例：**實線／已完成**＝PS 基準路徑；**虛線／整合中**＝PL DMA 加速路徑）*
+
+### 兩條主要資料流
+
+* **路徑一：NAS 檔案存取（Samba）**
+  `PC A / PC B` ⇄ `Gigabit Ethernet` ⇄ `smbd (Samba)` ⇄ `Linux VFS / Page Cache (DDR)` ⇄ `USB 2.0 Hub` ⇄ `/mnt/usb`
+* **路徑二：檔案完整性校驗（PS 基準 vs. PL 加速）**
+  * **PS 軟體查表法（已完成）**：按下按鈕 1 → `/dev/crc32_gpio` 中斷喚醒 `crc32-guard-fsm` → `open()` + `flock(LOCK_SH)` + `64KB read()` 分塊讀檔 → ARM Cortex-A9 查表計算 CRC32 → 比對 `/var/lib/crc32_guard/baseline.crc32` → 寫入 LED 模式。
+  * **PL 硬體加速（整合中）**：`crc32-guard-fsm` 透過 `ioctl()` 呼叫 `/dev/crc32_pl` → `axi_dma_0` 經 `S_AXI_HP0` 從 DDR 讀取檔案緩衝區 → AXI4-Stream 送入 `crc32_axis_0` → 完成後拉高 `irq` 經 `xlconcat_0` (`IRQ_F2P[1]`) 通知 CPU 讀回結果。
 
 ---
 
-## 4. Power, Performance, Area (PPA) ...Bonus
-針對 **1KB、1MB、50MB** 三種檔案大小，比較 **PS 端（ARM Cortex-A9 軟體查表法）** 與 **PL 端（FPGA 硬體加速 IP）**：
+## 4. 硬體位址與介面規格（Specifications）
 
-| 比較維度 | 1KB（PS 查表法） | 1KB（PL 加速） | 1MB（PS 查表法） | 1MB（PL 加速） | 50MB（PS 查表法） | 50MB（PL 加速） |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| **運算延遲（Execution Time）** | *待量測* | *待量測* | *待量測* | *待量測* | *待量測* | *待量測* |
-| **CPU 佔用率** | *待量測* | *待量測* | *待量測* | *待量測* | *待量測* | *待量測* |
-| **FPGA 資源消耗（LUT / FF）** | — | *待綜合統計* | — | *待綜合統計* | — | *待綜合統計* |
-| **功耗估算** | *待估算* | *待估算* | *待估算* | *待估算* | *待估算* | *待估算* |
+### 4.1 模組與記憶體位址對應
+
+| 模組 / 介面 | 位址 / 訊號 | 方向（PS 視角） | 說明 |
+| :--- | :--- | :--- | :--- |
+| `axi_gpio_0` (`btns_3bits`) | `0x4120_0000` | Slave / In | 3 顆實體按鈕輸入，`ip2intc_irpt` 接 `xlconcat_0/In0` |
+| `axi_gpio_1` (`status_led`) | `0x4121_0000` | Slave / Out | 狀態 LED 輸出（`0`=熄滅、`1`=恆亮、`2`=閃爍 `HZ/4`） |
+| `axi_dma_0` | `0x4040_0000` | GP0 / HP0 | MM2S DMA 控制器，經 `axi_smc` 透過 `S_AXI_HP0` 讀取 DDR |
+| `crc32_axis_0` | `0x43C0_0000` | GP0 / AXIS | PL 端 CRC32 硬體加速 IP，`irq` 接 `xlconcat_0/In1` |
+| `IRQ_F2P[1:0]` | `xlconcat_0/Dout` | 中斷輸入 | `[0]`=按鈕中斷（IRQ 29）、`[1]`=PL CRC32 完成中斷 |
+
+### 4.2 系統功能定義
+
+* **按鈕 1（Verify）**：觸發 CRC32 計算與校驗；若尚無基準則建立基準並進入 `SAFE`。
+* **按鈕 2（Ack / Mute）**：在 `ALARM` 下解除 LED 閃爍，保留舊基準值並轉入 `UNTRUSTED`。
+* **按鈕 3（Update / Trust）**：在 `ALARM` 下更新基準值為最新 CRC32，存檔並轉入 `SAFE`。
+* **LED 狀態**：`熄滅`＝`INIT` 或 `UNTRUSTED`；`恆亮`＝`SAFE`；`閃爍`＝`ALARM`。
+
+### 4.3 已知限制與邊界
+
+* **USB 2.0 頻寬限制**：EGO-XZ7 的 4 埠共用同一條 USB 2.0 匯流排，冷讀取（無 Page Cache 命中）時 `TotalTime` 主要受限於 USB I/O。
+* **快取影響**：同一檔案連續第二次讀取會命中 Linux Page Cache，量測時必須明確區分 **冷讀取（`drop_caches`）** 與 **暖快取**。
+* **併發讀寫**：程式使用 `flock(LOCK_SH)` 共享鎖保護讀取，但 Samba 端若剛存檔尚未 flush 完成，應待寫入穩定後再觸發驗證。
 
 ---
 
-## 5. 技術文件
+## 5. 分析（Breakdown）
 
-### Specifications
-- **功能**：
-  - 透過 PetaLinux Samba 伺服器將 `/mnt/usb` 分享給區網內電腦 A、B 進行讀寫。
-  - 按鈕 1（Verify）觸發 CRC32 計算與校驗；按鈕 2（Ack / Mute）在警報下解除閃爍並保留舊基準值；按鈕 3（Update / Trust）在警報下解除警報並將最新 CRC32 更新為新基準值。
-  - LED 狀態指示：恆亮＝基準已建立且安全；閃爍＝偵測到變更（ALARM）；熄滅＝警報已解除且處於未受信任變更狀態（UNTRUSTED）。
-- **效能**：比較 PS 軟體查表法與 PL 硬體加速於 1KB、1MB、50MB 檔案之延遲與 CPU 佔用率。
-- **介面**：Samba（SMB/CIFS over Ethernet）、AXI4 / AXI4-Lite / AXI GPIO、Linux Character Device（`/dev/crc32_gpio`）、中斷訊號（`IRQ_F2P`）。
-- **驗證（Test Script）**：*待補充自動化或逐步測試腳本（含 Samba 雙機讀寫、四態 FSM 轉移與 1KB/1MB/50MB 計時記錄）*。
-- **限制**：*待補充檔案鎖定／併發寫入限制、記憶體與傳輸頻寬瓶頸、時脈與資源上限等說明*。
+| 區塊 | 輸入 | 輸出 | 說明 |
+| :--- | :--- | :--- | :--- |
+| 網路儲存層 | PC A/B SMB 讀寫 | `/mnt/usb` 檔案 | PetaLinux Samba (`smbd`) + USB 儲存裝置 |
+| 人機互動驅動 (`crc32-gpio-ctrl`) | `axi_gpio_0` 按鍵中斷 | `/dev/crc32_gpio` 事件、LED 控制 | `of_iomap` 映射、ISR 寫 1 清旗標、計時器閃爍 |
+| 狀態控制與 PS 引擎 (`crc32-guard-fsm`) | 按鍵事件、目標檔案 | LED 模式指令、基準檔、`log` | 四態 FSM、256-entry 查表法 CRC32、分段計時 |
+| PL 加速引擎（整合中） | DDR 檔案緩衝區 | CRC32 結果、`irq` | `axi_dma_0` + `crc32_axis_0` + `crc32-dma-ctrl.ko` |
 
-### Analysis (Breakdown)
-- **系統拆解**：將系統切分為「網路儲存層（Samba + `/mnt/usb`）」、「人機互動與狀態控制層（3 按鈕 + 1 LED + Kernel Driver + User-space FSM）」、「CRC32 計算引擎（PS 查表法 vs. PL 硬體加速 IP）」與「效能與 PPA 量測評估」。
+---
 
-### Design
-- **架構**：*待補上系統方塊圖（標示 PS、PL、DDR、USB、Samba、AXI 匯流排與中斷線之 Input / Output 關係）*。
-- **FSM（有限狀態機）**：
-  - `INIT`：尚未建立基準；按下按鈕 1 計算 CRC32 並存為基準值 → 轉入 `SAFE`（LED 恆亮）。
-  - `SAFE`：檔案與基準值一致（LED 恆亮）；按下按鈕 1 重新計算，若 CRC32 不符 → 轉入 `ALARM`（LED 閃爍），若相符則維持 `SAFE`。
-  - `ALARM`：偵測到檔案變更（LED 閃爍）；按下按鈕 2 → 轉入 `UNTRUSTED`（LED 熄滅，保留舊基準值）；按下按鈕 3 → 更新基準值為最新 CRC32 並轉入 `SAFE`（LED 恆亮）。
-  - `UNTRUSTED`：已確認警報、保留舊基準值但未信任目前檔案（LED 熄滅）；若未還原檔案再按按鈕 1 仍會回到 `ALARM`。
-- **流程圖**：*待補上按鈕觸發、檔案讀取與 CRC32 比對／更新流程圖*。
-- **API**：*待整理驅動程式裝置介面（`/dev/crc32_gpio` 讀寫協定）、CRC32 計算函式與 PL 硬體控制介面規格*。
+## 6. 設計（Design）
 
-### Code
-- **RTL（PL 端）**：`*.v` / `*.vhd`（CRC32 計算核心、AXI Wrapper、控制／狀態暫存器與中斷邏輯）。
-- **PS 與應用程式**：`crc32-gpio-ctrl`（Kernel Driver `.c`）、`crc32_guard_fsm.c`（四態 FSM 與 256-entry 查表法 CRC32 實作，以及後續 PL 加速呼叫介面）。
+### 6.1 四態有限狀態機（FSM）
 
-### Verification
-- **測試報告（期待 v.s. 實際量測）**：
-  - *待填入 Samba 雙機測試、四態 FSM 預期行為與實際結果對照，以及 1KB / 1MB / 50MB 預期與實際量測數據*。
+| 狀態 | LED 狀態 | 按鈕 1（Verify） | 按鈕 2（Ack / Mute） | 按鈕 3（Update / Trust） |
+| :--- | :--- | :--- | :--- | :--- |
+| `INIT` | 熄滅 | 算 CRC32 → 寫入基準 → **`SAFE`** | — | — |
+| `SAFE` | 恆亮 | 相符 → 維持 `SAFE`<br>不符 → **`ALARM`** | — | — |
+| `ALARM` | 閃爍 | 重新計算（仍不符則維持 `ALARM`） | 保留舊基準 → **`UNTRUSTED`** | 更新並儲存新基準 → **`SAFE`** |
+| `UNTRUSTED` | 熄滅 | 若未還原檔案 → **`ALARM`** | — | — |
+
+### 6.2 Linux Driver 與 User-space 介面
+
+* **`/dev/crc32_gpio`（已完成）**：
+  * `read()`：預設透過 `wait_event_interruptible()` 阻塞等待按鍵中斷，回傳 `"btn=1..3 count=N\n"`。
+  * `write()`：接收 `led_mode`（`0`=OFF、`1`=ON、`2`=BLINK），透過 `spin_lock_irqsave()` 與 `timer_list` 控制 `axi_gpio_1`。
+  * Device Tree `compatible`：`crc32,btns-gpio`、`crc32,status-led`。
+* **`/dev/crc32_pl`（整合中）**：
+  * 透過 `ioctl(pl_fd, CRC32_PL_IOC_CALC, ...)` 傳遞緩衝區與長度，啟動 DMA 搬移並等待完成中斷。
+
+---
+
+## 7. 程式碼結構
+
+```text
+.
+├── README.md
+├── HANDOVER_PROGRESS.md         # PS/PL 跨模型交接報告
+├── recipes-modules/
+│   ├── crc32-gpio-ctrl/         # 按鍵中斷與 LED 控制驅動 (.c / .bb)
+│   └── crc32-dma-ctrl/          # (整合中) PL DMA 與 CRC32 IP 驅動
+├── recipes-apps/
+│   └── crc32-guard-fsm/         # 四態 FSM、軟體查表 CRC32、crc32_pl_ioctl.h
+└── vivado/                      # EGO-XZ7 Block Design (GPIO / DMA / CRC32 / xlconcat)
+```
+
+---
+
+## 8. 驗證計畫與測試腳本（Verification）
+
+### 8.1 測試資料準備（PowerShell 產生）
+* `test_1KB.txt`（1,024 Bytes）
+* `test_1MB.txt`（1,048,576 Bytes）
+* `test_50MB.txt`（52,428,800 Bytes）
+
+### 8.2 逐步測試指令（PS 基準）
+
+```bash
+mkdir -p /tmp/crc32_logs
+
+# 載入驅動並確認裝置節點與中斷
+insmod crc32-gpio-ctrl.ko
+ls -l /dev/crc32_gpio
+cat /proc/interrupts | grep crc32
+
+# 逐檔量測（每檔先清 baseline；冷讀取前先於另一視窗執行 sync && echo 3 > /proc/sys/vm/drop_caches）
+rm -f /var/lib/crc32_guard/baseline.crc32
+crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_1KB.txt  2>&1 | tee /tmp/crc32_logs/1kb_$(date +%Y%m%d_%H%M%S).log
+
+rm -f /var/lib/crc32_guard/baseline.crc32
+crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_1MB.txt  2>&1 | tee /tmp/crc32_logs/1m_$(date +%Y%m%d_%H%M%S).log
+
+rm -f /var/lib/crc32_guard/baseline.crc32
+crc32-guard-fsm /dev/crc32_gpio /mnt/usb/test_50MB.txt 2>&1 | tee /tmp/crc32_logs/50m_$(date +%Y%m%d_%H%M%S).log
+```
+
+### 8.3 Samba 雙機與 FSM 測試報告格式
+
+| 測試項目 | 操作與預期行為 | 實測結果 | 結論 |
+| :--- | :--- | :---: | :---: |
+| `INIT -> SAFE` | 按按鈕 1 建立基準，LED 恆亮 | `<待填>` | |
+| 雙機讀取 (`SAFE`) | PC A/B 讀檔後按按鈕 1，維持 `SAFE` | `<待填>` | |
+| 遠端竄改 (`SAFE -> ALARM`) | PC B 經 Samba 修改檔案，按按鈕 1 觸發 `Mismatch!`、LED 閃爍 | `<待填>` | |
+| 解除警報 (`ALARM -> UNTRUSTED`) | 按按鈕 2，LED 熄滅且保留舊基準 | `<待填>` | |
+| 更新基準 (`ALARM -> SAFE`) | 按按鈕 3，覆寫新基準並回 `SAFE`（LED 恆亮） | `<待填>` | |
+
+---
+
+## 9. PPA 與效能分析（1KB / 1MB / 50MB）
+
+針對 **PS 軟體查表法** 與 **PL 硬體加速 IP** 進行對照（`CalcTime`＝純運算時間、`TotalTime`＝含開檔／鎖／I/O 總時間）：
+
+| 檔案大小 | 快取狀態 | PS `CalcTime (ms)` | PS `TotalTime (ms)` | PS `CPU %` 峰值 | PL `CalcTime (ms)` | PL `TotalTime (ms)` | PL `CPU %` 峰值 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1KB** | 冷讀取 | `<待填>` | `<待填>` | — | `<待填>` | `<待填>` | — |
+| **1KB** | 暖快取 | `<待填>` | `<待填>` | — | `<待填>` | `<待填>` | — |
+| **1MB** | 冷讀取 | `<待填>` | `<待填>` | — | `<待填>` | `<待填>` | — |
+| **1MB** | 暖快取 | `<待填>` | `<待填>` | — | `<待填>` | `<待填>` | — |
+| **50MB** | 冷讀取 | `<待填>` | `<待填>` | `<待填>` | `<待填>` | `<待填>` | `<待填>` |
+| **50MB** | 暖快取 | `<待填>` | `<待填>` | `<待填>` | `<待填>` | `<待填>` | `<待填>` |
+
+* **FPGA 資源消耗（Vivado `report_utilization`）**：LUT / FF / BRAM / DSP `<待綜合統計>`
+* **功耗估算（Vivado `report_power`）**：PS vs. PL 估算值 `<待填入>`
+
+---
+
+## 10. 硬體備註
+
+- 晶片：XC7Z020-CLG484-1；記憶體：DDR3 1GB（32 位元）。
+- 網路：Marvell 88E1518 PHY（RGMII）。
+- USB：USB3320C ULPI PHY + GL850A USB hub（4 埠共用同一條 USB 2.0 匯流排）。
+- 目前設計之 PL 時脈（`FCLK_CLK0`）為 50 MHz。
