@@ -7,11 +7,11 @@
 
 ## 1. 專案概述
 
-在 EGO-XZ7 上建立一個 **USB 隨身碟 SMB NAS**（掛載於 `/mnt/usb`，供區網內電腦 A、B 進行讀寫），結合 **CRC32（IEEE 802.3，`0xEDB88320`）完整性校驗** 與 **實體按鍵／LED 四態有限狀態機（FSM）**。
+在 EGO-XZ7 上建立一個 **USB 隨身碟 SMB NAS**（掛載於 `/mnt/usb`，供區網內電腦 A、B 進行讀寫），結合 **IEEE 802.3 標準 CRC-32（`0xEDB88320`）完整性校驗** 與 **實體按鍵／LED 四態有限狀態機（FSM）**。
 
-同時建立 **PS 端軟體實作（ARM Cortex-A9）** 與 **PL 端硬體加速 IP（AXI DMA + AXI4-Stream CRC32）** 的實驗對照，針對不同檔案大小（**1KB、1MB、50MB**）比較運算延遲、I/O 瓶頸、CPU 佔用率、FPGA 資源消耗與功耗估算。
+本專案以 **PS 端軟體實作（ARM Cortex-A9，256-entry LUT）作為基準對照組**，並以 **PL 端硬體加速 IP（AXI DMA + AXI4-Stream CRC32）作為實驗組**，在維持 Samba 檔案分享與 FSM 互動的前提下，評估將 CRC-32 計算卸載至 PL 端的效益。
 
-PL 加速需求（PS vs. PL 對照依據）：在維持 Samba 檔案分享與四態 FSM 互動的前提下，系統需評估將 IEEE 802.3 CRC-32 計算卸載至 PL 端（AXI DMA + AXI4-Stream）的必要性，以達成較低的運算延遲（CalcTime）、較少的 CPU 佔用率與可量測的 PPA 取捨；同時於測試報告中以 1KB / 1MB / 50MB 冷暖快取對照驗證，區分「計算瓶頸」與「USB 2.0 I/O 瓶頸」。
+**PL 加速需求與驗證依據**：透過 **1KB、1MB、50MB** 三種檔案大小搭配 **冷讀取／暖快取**（並輔以 RAM 對照組），量測運算延遲（`CalcTime`）、端到端耗時（`TotalTime`）、CPU 佔用率、FPGA 資源消耗與功耗估算（PPA），以驗證 PL 端是否能有效降低運算延遲與 CPU 負載，同時明確區分「計算瓶頸」與「USB 2.0 I/O 瓶頸」。
 
 | 教授要求 | 本專案對應 |
 |---|---|
