@@ -87,12 +87,7 @@ PS 版以 Zynq-7000 PS 端硬體子系統（ARM Cortex-A9、DDR、GbE、USB 控�
 
 ## 5. 分析（Breakdown）
 
-| 區塊 | 輸入 | 輸出 | 說明 |
-| :--- | :--- | :--- | :--- |
-| 網路儲存層 | PC A/B SMB 讀寫 | `/mnt/usb` 檔案 | PetaLinux Samba (`smbd`) + USB 儲存裝置 |
-| 人機互動驅動 (`crc32-gpio-ctrl`) | `axi_gpio_0` 按鍵中斷 | `/dev/crc32_gpio` 事件、LED 控制 | `of_iomap` 映射、ISR 寫 1 清旗標、計時器閃爍 |
-| 狀態控制與 PS 引擎 (`crc32-guard-fsm`) | 按鍵事件、目標檔案 | LED 模式指令、基準檔、`log` | 四態 FSM、256-entry 查表法 CRC32、分段計時 |
-| PL 加速引擎（整合中） | DDR 檔案緩衝區 | CRC32 結果、`irq` | `axi_dma_0` + `crc32_axis_0` + `crc32-dma-ctrl.ko` |
+<img width="2044" height="1964" alt="Breakdown圖" src="https://github.com/user-attachments/assets/7e4081fc-d556-486a-80a2-550a9e640172" />
 
 ---
 
