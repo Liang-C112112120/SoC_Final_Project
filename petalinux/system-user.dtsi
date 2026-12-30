@@ -1,0 +1,42 @@
+/include/ "system-conf.dtsi"
+/ {
+	usb_phy0: phy0@e0002000 {
+        compatible = "ulpi-phy";
+        #phy-cells = <0>;
+        reg = <0xe0002000 0x1000>;
+        view-port = <0x0170>;
+        drv-vbus;
+    };
+};
+
+&usb0 {
+    status = "okay";
+    dr_mode = "host";
+    usb-phy = <&usb_phy0>;
+    reset-gpios = <&gpio0 46 1>; /* USB_RESET# MIO46, Active Low */
+};
+
+&gem0 {
+	phy-handle = <&phy0>;
+	phy-mode = "rgmii-id";
+	status = "okay";
+
+	mdio {
+		#address-cells = <1>;
+		#size-cells = <0>;
+	
+		phy0: ethernet-phy@0 {
+			compatible = "marvell,88e1510", "marvell,88e1518";
+			device_type = "ethernet-phy";
+			reg = <0>;
+		};
+	};
+};
+
+&axi_gpio_0 {
+	compatible = "crc32,btns-gpio";
+};
+
+&axi_gpio_1 {
+	compatible = "crc32,status-led";
+};
