@@ -351,7 +351,7 @@ sequenceDiagram
 │       └── add_crc32_pl.tcl         # BD 加入 DMA + CRC IP 並接線
 ├── recipes-modules/
 │   ├── crc32-gpio-ctrl/             # 按鍵中斷與 LED 控制驅動（PS/PL 共用）
-│   └── crc32pl/                     # PL CRC32 與 DMA 驅動
+│   └── crc32pl/                     # PL CRC32 與 DMA 驅動（crc32_pl.c / crc32_pl_ioctl.h
 ├── recipes-apps/
 │   ├── crc32-guard-fsm/             # PS 版四態 FSM（IEEE 802.3 CRC-32 軟體實作）
 │   ├── crc32-guard-fsm-pl/          # PL 版四態 FSM（支援 pl / sw / both）
